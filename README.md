@@ -1,4 +1,4 @@
-# X3DH + Double Ratchet College Demonstration
+# X3DH + Double Ratchet  Demonstration
 
 This project demonstrates the Signal-style X3DH handshake and Double Ratchet protocol
 with a strict separation between a relay server and two client processes.
