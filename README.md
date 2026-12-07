@@ -17,7 +17,7 @@ Bob browser   <- Bob local client   <- ciphertext <----+
 - `client_app.py bob` owns Bob's private keys and ratchet state.
 - The browser UI talks to its own local client. Plaintext never goes to the central relay.
 
-This is a demonstration architecture, not a production messenger. It intentionally omits
+This is a demonstration architecture. It intentionally omits
 account authentication, durable key storage, multiple devices, groups, backups, and key
 transparency.
 
