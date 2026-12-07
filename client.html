@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>E2EE Messenger Client</title>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      max-width: 760px;
+      margin: 20px auto;
+      padding: 0 16px;
+      background: #f4f6f8;
+      color: #1f2937;
+    }
+
+    h2 { margin-bottom: 18px; }
+    h3 { margin: 0; }
+
+    .card {
+      background: white;
+      padding: 16px;
+      border-radius: 8px;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+    }
+
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .space-between { justify-content: space-between; }
+    .status-row { margin-bottom: 10px; }
+
+    .peer-status {
+      color: #667085;
+      font-size: 13px;
+    }
+
+    .chat-box {
+      height: 300px;
+      overflow-y: auto;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      padding: 10px;
+      margin: 10px 0;
+      background: #fafafa;
+    }
+
+    .message {
+      margin: 6px 0;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+
+    .message.me { text-align: right; }
+    .message.error { color: #b42318; font-weight: 600; }
+
+    .message-meta {
+      color: #8a94a3;
+      font-size: 11px;
+    }
+
+    input {
+      flex: 1;
+      min-width: 0;
+      padding: 8px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+    }
+
+    input:disabled { background: #eee; cursor: not-allowed; }
+
+    button {
+      padding: 8px 14px;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .btn-blue { background: #2563eb; color: white; }
+    .btn-green { background: #16a34a; color: white; }
+    .btn-red { background: #dc2626; color: white; }
+    .btn-warn { background: #d97706; color: white; }
+    .btn-gray { background: #e5e7eb; color: #374151; }
+
+    .relay-card { margin-top: 20px; }
+
+    .wire-box {
+      height: 180px;
+      overflow-y: auto;
+      margin-top: 10px;
+      padding: 10px;
+      border-radius: 4px;
+      background: #1e1e1e;
+      color: #00ff90;
+      font-family: monospace;
+      font-size: 12px;
+    }
+
+    .wire-line {
+      margin-bottom: 5px;
+      overflow-wrap: anywhere;
+    }
+
+    .wire-line.warning { color: #ffd166; }
+    .wire-line.error { color: #ff7777; }
+    .wire-line.info { color: #9fb3c8; }
+
+    .local-note {
+      margin: 10px 0 0;
+      color: #667085;
+      font-size: 12px;
+    }
+
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      max-width: 400px;
+      padding: 10px 14px;
+      border-radius: 6px;
+      background: #1f2937;
+      color: white;
+      opacity: 0;
+      transition: opacity 0.2s;
+      pointer-events: none;
+    }
+
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <h2>E2EE Chat (X3DH + Double Ratchet)</h2>
+
+  <div class="card">
+    <div class="row space-between status-row">
+      <h3 id="user-title">Client</h3>
+      <button id="status-button" class="btn-warn" type="button">Connecting...</button>
+    </div>
+
+    <div id="peer-status" class="peer-status">Connecting to relay...</div>
+
+    <div id="chat-box" class="chat-box"></div>
+
+    <div class="row">
+      <input id="message-input" autocomplete="off" placeholder="Waiting for secure session..." disabled />
+      <button id="send-button" class="btn-blue" type="button" disabled>Send</button>
+    </div>
+
+    <p class="local-note">
+      Messages are encrypted and decrypted by this local client process.
+    </p>
+  </div>
+
+  <div class="card relay-card">
+    <div class="row space-between">
+      <strong>Central Relay Wire Log</strong>
+      <div class="row">
+        <button id="refresh-button" class="btn-gray" type="button">Check Relay</button>
+        <button id="tamper-button" class="btn-red" type="button">Tamper Queued Packet</button>
+      </div>
+    </div>
+    <div id="wire-log" class="wire-box"></div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const ui = {
+      title: document.getElementById("user-title"),
+      status: document.getElementById("status-button"),
+      peerStatus: document.getElementById("peer-status"),
+      chat: document.getElementById("chat-box"),
+      input: document.getElementById("message-input"),
+      send: document.getElementById("send-button"),
+      refresh: document.getElementById("refresh-button"),
+      tamper: document.getElementById("tamper-button"),
+      wire: document.getElementById("wire-log"),
+      toast: document.getElementById("toast")
+    };
+
+    let currentState = null;
+    let lastLogId = 0;
+    let toastTimer = null;
+
+    function showToast(text) {
+      ui.toast.textContent = text;
+      ui.toast.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => ui.toast.classList.remove("show"), 3500);
+    }
+
+    function renderMessages(messages) {
+      ui.chat.replaceChildren();
+      if (!messages.length) {
+        const empty = document.createElement("div");
+        empty.className = "message-meta";
+        empty.textContent = currentState?.session_initialized
+          ? "Secure session ready. Send the first message."
+          : "Waiting for the other client to connect.";
+        ui.chat.appendChild(empty);
+        return;
+      }
+
+      for (const message of messages) {
+        const item = document.createElement("div");
+        item.className = `message ${message.direction}`;
+        if (message.status === "error") item.classList.add("error");
+
+        const text = document.createElement("div");
+        const label = message.direction === "me"
+          ? "Me"
+          : message.direction === "peer"
+            ? currentState.peer.toUpperCase()
+            : "SERVER";
+        text.textContent = `${label}: ${message.text}`;
+
+        const meta = document.createElement("div");
+        meta.className = "message-meta";
+        meta.textContent = `${message.time}${message.n >= 0 ? ` | n=${message.n}` : ""}`;
+
+        item.append(text, meta);
+        ui.chat.appendChild(item);
+      }
+      ui.chat.scrollTop = ui.chat.scrollHeight;
+    }
+
+    function renderLogs(logs) {
+      for (const entry of logs) {
+        if (entry.id <= lastLogId) continue;
+        const line = document.createElement("div");
+        line.className = `wire-line ${entry.level}`;
+        line.textContent = `[${entry.time}] ${entry.text}`;
+        ui.wire.appendChild(line);
+        lastLogId = entry.id;
+      }
+      ui.wire.scrollTop = ui.wire.scrollHeight;
+    }
+
+    function render(state) {
+      currentState = state;
+      const name = state.user[0].toUpperCase() + state.user.slice(1);
+      const peer = state.peer[0].toUpperCase() + state.peer.slice(1);
+
+      ui.title.textContent = `${name}'s Client`;
+      ui.status.textContent = `${name}: ${state.receiving ? "ONLINE" : "OFFLINE"}`;
+      ui.status.className = state.receiving ? "btn-green" : "btn-warn";
+      ui.peerStatus.textContent = `${peer} | ${state.status} | Relay: ${state.relay_reachable ? "connected" : "unavailable"}`;
+
+      ui.input.disabled = !state.can_send;
+      ui.send.disabled = !state.can_send;
+      ui.input.placeholder = state.can_send
+        ? `Message ${peer}...`
+        : "Waiting for secure session...";
+
+      renderMessages(state.messages || []);
+      renderLogs(state.logs || []);
+    }
+
+    async function request(path, options = {}) {
+      const response = await fetch(path, {
+        headers: { "Content-Type": "application/json" },
+        ...options
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Request failed");
+      return data;
+    }
+
+    async function refresh() {
+      try {
+        render(await request("/api/state"));
+      } catch (error) {
+        ui.peerStatus.textContent = "Local client unavailable";
+      }
+    }
+
+    async function sendMessage() {
+      const text = ui.input.value.trim();
+      if (!text) return;
+
+      ui.send.disabled = true;
+      try {
+        const state = await request("/api/send", {
+          method: "POST",
+          body: JSON.stringify({ text })
+        });
+        ui.input.value = "";
+        render(state);
+      } catch (error) {
+        showToast(error.message);
+      } finally {
+        ui.send.disabled = !currentState?.can_send;
+        ui.input.focus();
+      }
+    }
+
+    async function toggleStatus() {
+      try {
+        const state = await request("/api/receiving", {
+          method: "POST",
+          body: JSON.stringify({ enabled: !currentState.receiving })
+        });
+        render(state);
+      } catch (error) {
+        showToast(error.message);
+      }
+    }
+
+    async function tamper() {
+      try {
+        render(await request("/api/tamper", { method: "POST" }));
+        showToast("The relay modified one ciphertext character.");
+      } catch (error) {
+        showToast(error.message);
+      }
+    }
+
+    ui.status.addEventListener("click", toggleStatus);
+    ui.send.addEventListener("click", sendMessage);
+    ui.input.addEventListener("keydown", event => {
+      if (event.key === "Enter") sendMessage();
+    });
+    ui.refresh.addEventListener("click", refresh);
+    ui.tamper.addEventListener("click", tamper);
+
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>
